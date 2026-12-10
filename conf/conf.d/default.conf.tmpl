@@ -1,0 +1,94 @@
+# =============================================================================
+# tarcinapp-ingress-proxy — default vhost template
+#
+# This file is a template: ${VAR} tokens are substituted by entrypoint.sh
+# using envsubst before nginx starts.  Do NOT write plain nginx syntax here
+# for values that change per deployment — use ${VAR} tokens.
+#
+# Variables substituted (all exported by entrypoint.sh with defaults):
+#   ${TIP_API_PREFIX}  — public URL prefix TIP matches and strips before
+#                        forwarding to EPG.  The prefix is stripped; EPG
+#                        receives the remainder of the path unchanged.
+#                        Must start with / and end with / (default: /api/)
+#                        Examples:
+#                          /api/   → client calls /api/books, EPG sees /books
+#                          /       → client calls /books,     EPG sees /books
+#                          /app/   → client calls /app/books, EPG sees /books
+#   ${TIP_EPG_HOST}    — EPG container DNS name   (default: epg)
+#   ${TIP_EPG_PORT}    — EPG internal port         (default: 8081)
+#   ${TIP_STATIC_ROOT} — filesystem path for / when a UI is mounted.
+#                        When no index.html is present, / returns 404.
+#
+# Routing table (with defaults):
+#   /api/  → EPG          — prefix stripped; EPG sees the remaining path
+#   /      → static files if mounted, otherwise 404
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# HOW PREFIX STRIPPING WORKS
+# ─────────────────────────────────────────────────────────────────────────────
+# nginx proxy_pass with a trailing URI replaces the matched location prefix:
+#
+#   location /api/ { proxy_pass http://epg:8081/; }
+#       /api/books   →  http://epg:8081/books       ✔
+#       /api/v1/books → http://epg:8081/v1/books    ✔
+#
+# TIP_API_PREFIX drives both the location match AND the proxy_pass target, so
+# the stripping is always consistent regardless of the prefix length chosen.
+# EPG's app.inbound.baseUri is completely independent of TIP_API_PREFIX.
+# =============================================================================
+
+server {
+    listen 80;
+    server_name _;
+
+    # -------------------------------------------------------------------------
+    # ${TIP_API_PREFIX} — Entity Persistence Gateway
+    #
+    # TIP strips TIP_API_PREFIX from the inbound URL and forwards the remainder
+    # to EPG verbatim.  EPG's own app.inbound.baseUri + controllerBasePaths
+    # determine what EPG matches — TIP does not need to know them.
+    #
+    # The proxy_pass trailing slash is what causes nginx to strip the matched
+    # location prefix.  Do not remove it.
+    # -------------------------------------------------------------------------
+    location ${TIP_API_PREFIX} {
+
+        # ---------------------------------------------------------------------
+        # Method restriction — only the methods EPG understands are forwarded.
+        # Anything else is rejected at the edge with 405 before reaching EPG.
+        # ---------------------------------------------------------------------
+        limit_except GET POST PUT PATCH DELETE HEAD OPTIONS {
+            deny all;
+        }
+
+        # ---------------------------------------------------------------------
+        # Content-Type enforcement for mutating methods.
+        # POST, PUT, and PATCH must declare a JSON body.  Requests that omit
+        # Content-Type or declare a non-JSON type are rejected with 415 before
+        # reaching EPG.  GET, DELETE, HEAD, OPTIONS carry no body — excluded.
+        # The regex allows application/json and application/json; charset=utf-8.
+        # ---------------------------------------------------------------------
+        if ($request_method ~ ^(POST|PUT|PATCH)$) {
+            set $check_ct "1";
+        }
+        if ($http_content_type !~ "^application/json") {
+            set $check_ct "${check_ct}1";
+        }
+        if ($check_ct = "11") {
+            return 415;
+        }
+
+        proxy_pass http://${TIP_EPG_HOST}:${TIP_EPG_PORT}/;
+    }
+
+    # -------------------------------------------------------------------------
+    # / — Static assets (UI mount point)
+    # Returns 404 when no UI is mounted (index.html absent).
+    # When an example bind-mounts index.html at TIP_STATIC_ROOT, nginx serves
+    # it.  No default page, no server fingerprint on unmounted deployments.
+    # -------------------------------------------------------------------------
+    location / {
+        root  ${TIP_STATIC_ROOT};
+        try_files /index.html =404;
+    }
+}

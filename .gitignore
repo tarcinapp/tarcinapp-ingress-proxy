@@ -1,0 +1,19 @@
+# =============================================================================
+# tarcinapp-ingress-proxy — .gitignore
+# =============================================================================
+
+# OS / editor artefacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# TLS certificates — never commit private keys or certs
+conf/conf.d/*.pem
+conf/conf.d/*.crt
+conf/conf.d/*.key
+ssl/
+
+# Local overrides
+.env
+*.env.local
